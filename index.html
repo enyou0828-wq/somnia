@@ -605,10 +605,12 @@ const q=new URLSearchParams(location.search);
 if(q.get('h')) $('phone').style.height=q.get('h')+'px';
 load(q.get('sc')&&SCEN[q.get('sc')]?q.get('sc'):'B');
 document.querySelectorAll('[data-sc]').forEach(x=>x.classList.toggle('on',x.dataset.sc===SC));
+if(q.get('ev')){const e=det.evs[+q.get('ev')];q.set('t',Math.round(e.s+Math.min(e.dur,22)));}
 if(q.get('t')){simT=+q.get('t');shownEv=1e9;shownMv=1e9;updateLive();$('state').textContent='監測中';$('state').className='pill';$('startBtn').textContent='暫停';}
 if(q.get('done')){done=true;simT=SEC;$('state').textContent='監測完成 07:30';$('state').className='pill';$('startBtn').textContent='重新開始';$('sbTime').textContent='07:31';updateLive();}
 if(q.get("push")){keepPush=true;finish();}
 if(q.get('tab')) go(q.get('tab'));
+if(q.get('scroll')) setTimeout(()=>{document.querySelector('.screen.on').scrollTop=+q.get('scroll');},300);
 </script>
 </body>
 </html>
