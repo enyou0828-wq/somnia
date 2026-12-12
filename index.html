@@ -27,7 +27,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 .who{font-size:12px;color:var(--sub);text-align:right}
 .screen{flex:1;overflow-y:auto;padding:0 18px 18px;display:none}
 .screen.on{display:block}
-.tabs{flex:none;display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);padding:6px 4px calc(8px + env(safe-area-inset-bottom));background:#fff}
+.tabs{flex:none;display:grid;grid-template-columns:repeat(5,1fr);border-top:1px solid var(--line);padding:6px 4px calc(8px + env(safe-area-inset-bottom));background:#fff}
 .tab{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--sub);padding:4px 0}
 .tab svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8}
 .tab.on{color:var(--teal);font-weight:700}
@@ -166,11 +166,15 @@ td.n{text-align:right;font-variant-numeric:tabular-nums;font-weight:700}
   <!-- AI -->
   <section class="screen" id="s-ai"></section>
 
+  <!-- 開發紀錄 -->
+  <section class="screen" id="s-log"></section>
+
   <nav class="tabs" id="tabs">
     <button class="tab on" data-s="night"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>今晚</button>
     <button class="tab" data-s="report"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>報告</button>
     <button class="tab" data-s="trend"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>趨勢</button>
     <button class="tab" data-s="ai"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M5 19l3-3M16 8l3-3"/></svg>AI 判讀</button>
+    <button class="tab" data-s="log"><svg viewBox="0 0 24 24"><path d="M4 4h12l4 4v12H4z"/><path d="M8 11h8M8 15h8M8 7h5"/></svg>開發紀錄</button>
   </nav>
 </div>
 </div>
@@ -246,11 +250,14 @@ function generate(key){
     if(tt!==undefined && t>=tt && t<tt+4) snd+=0.2*R();
     s[i]=Math.min(1,snd);
   }
-  return {key,p,s,truth,turns};
+  return {key,p,s,truth,turns,shallow};
 }
 
 /* ===== 2. 判讀演算法（在模擬訊號上真的跑） ===== */
-function detect(sig,{filterMove=true}={}){
+function detect(sig,{filterMove=true,rule='v2'}={}){
+  // v1：振幅 <60% 基準、≥10 秒。v2（測試後修正）：<70%（AASM 降 ≥30%）＋事件後需有恢復性大口吸氣或喘氣聲（代替微覺醒）
+  const THR = rule==='v1'?0.6:0.7;
+  const LAG = rule==='v1'?2:1, MIN_DUR = 10;
   const {p,s}=sig, W=22;
   const env=new Float32Array(SEC), art=new Uint8Array(SEC), snore=new Uint8Array(SEC);
   const moveStarts=[];
@@ -275,8 +282,9 @@ function detect(sig,{filterMove=true}={}){
   const evs=[], blocked=[]; let run=-1, sumR=0, hitArt=false;
   const close=(k)=>{
     const len=k-run;
-    if(len>=8){
-      const ev={s:run-2,e:k,dur:len+2,ratio:sumR/len};
+    // 振幅用約 4 秒的視窗計算，實測比真實下降晚約 1 秒，補回 1 秒，並以 AASM 的 ≥10 秒為準（修正 3）
+    if(len+LAG>=MIN_DUR){
+      const ev={s:run-LAG,e:k,dur:len+LAG,ratio:sumR/len};
       ev.apnea=ev.ratio<0.3;
       if(hitArt && filterMove) blocked.push(ev); else evs.push(ev);
     }
@@ -285,7 +293,7 @@ function detect(sig,{filterMove=true}={}){
   for(let k=120;k<SEC;k++){
     const r=env[k]/base[k];
     const isArt=art[k];
-    const low = r<0.6 && (filterMove? !isArt : true);
+    const low = r<THR && (filterMove? !isArt : true);
     if(isArt && run>=0) hitArt=true;
     if(low){ if(run<0)run=k; sumR+=Math.min(r,1); }
     else if(run>=0){
@@ -294,6 +302,21 @@ function detect(sig,{filterMove=true}={}){
     }
   }
   if(run>=0) close(SEC);
+  // v2：事件結束後 10 秒內要看到「恢復」證據，沒有的話視為正常淺呼吸
+  const noRecovery=[];
+  if(rule!=='v1'){
+    for(let i=evs.length-1;i>=0;i--){
+      const e=evs[i]; let rec=false;
+      e.pre=0; for(let j=Math.max(0,(e.s-30)*FS|0);j<(e.s*FS|0);j++) if(s[j]>e.pre) e.pre=s[j];
+      for(let k=Math.floor(e.e);k<Math.min(SEC,e.e+10)&&!rec;k++){
+        if(env[k]>1.3*base[k]) rec=true;   // 恢復性大口吸氣
+        // 喘氣聲要比事件前 30 秒的最大聲音（打鼾）明顯更大，避免把打鼾當成喘氣（修正 4）
+        for(let j=k*FS;j<(k+1)*FS&&!rec;j++) if(s[j]>0.7 && s[j]>e.pre+0.15) rec=true;
+      }
+      e.recovery=rec;
+      if(!rec) noRecovery.push(...evs.splice(i,1));
+    }
+  }
   // 不濾翻身時：翻身本身也會被誤判（振幅亂跳後重新歸零）
   if(!filterMove){
     for(const m of moveStarts){
@@ -314,7 +337,7 @@ function detect(sig,{filterMove=true}={}){
     brMin[m]=cnt;
   }
   evs.forEach((e,i)=>{e.id=i;e.status='auto';});
-  return {env,base,art,snore,evs,blocked,moveStarts,brMin};
+  return {env,base,art,snore,evs,blocked,noRecovery,moveStarts,brMin,rule,thr:THR};
 }
 
 /* ===== 統計與燈號 ===== */
@@ -335,12 +358,12 @@ const LIGHT={
 };
 
 /* ===== 狀態 ===== */
-let SC='B', sig=null, det=null, filterMove=true;
+let SC='B', sig=null, det=null, filterMove=true, RULE='v2';
 let simT=0, playing=false, done=false, speed=300, lastTs=0, shownEv=0, shownMv=0, alertTimer=null;
 const $=id=>document.getElementById(id);
 
 function load(key){
-  SC=key; sig=generate(key); det=detect(sig,{filterMove});
+  SC=key; sig=generate(key); det=detect(sig,{filterMove,rule:RULE});
   simT=0; playing=false; done=false; shownEv=0; shownMv=0;
   $('whoName').textContent=SCEN[key].label;
   $('startBtn').textContent='躺下，開始監測';
@@ -462,6 +485,7 @@ function renderReport(){
   <h3>整夜時間軸</h3>
   <div class="card" style="padding:10px"><canvas id="tlCv" style="height:110px"></canvas></div>
   <p class="muted" style="margin:-4px 0 8px">燈號標準：每小時中斷 &lt; 5 綠燈、5–15 黃燈、≥ 15 紅燈</p>
+  ${Math.abs(sm.ahi-5)<1||Math.abs(sm.ahi-15)<1?`<div class="note" style="border-color:#f2c230;color:var(--ink)">⚠ 昨晚的數值（${sm.ahi.toFixed(1)}）很接近燈號門檻 ${Math.abs(sm.ahi-5)<1?5:15}，單晚結果可能落在另一邊。建議看「趨勢」的多晚平均再判斷。</div>`:''}
   <h3>逐筆確認（人工檢查）</h3>
   <p class="muted" style="margin-bottom:6px">AI 標出的每一段都能點開看波形。如果是翻身或枕頭移位造成的誤判，按「不是」就會從統計中扣掉，燈號跟著重算。</p>
   <div class="card" style="padding:4px 12px">${list.map(e=>`
@@ -551,13 +575,14 @@ function renderAI(){
   el.innerHTML=`<h2>AI 怎麼判斷</h2>
   <div class="pipe">
     <div class="step"><div class="n">1</div><div><b>輸入</b><p>枕頭內的壓力感測器（呼吸起伏）＋麥克風（打鼾聲），每秒取樣 5 次。</p></div></div>
-    <div class="step"><div class="n">2</div><div><b>處理</b><p>算出每秒的呼吸振幅，和前 2 分鐘的正常值比。振幅掉到 60% 以下、連續 10 秒以上，就標成一次呼吸中斷；掉到 30% 以下算「中止」，其他算「減弱」。</p></div></div>
+    <div class="step"><div class="n">2</div><div><b>處理</b><p>算出每秒的呼吸振幅，和前 2 分鐘的正常值比。${RULE==='v1'?'振幅掉到 60% 以下、連續 10 秒以上，就標成一次呼吸中斷':'振幅掉到 70% 以下（降 ≥30%，依 AASM 定義）、連續 10 秒以上，<b>而且結束後 10 秒內出現恢復性大口吸氣或喘氣聲</b>，才標成一次呼吸中斷'}；掉到 30% 以下算「中止」，其他算「減弱」。</p></div></div>
     <div class="step"><div class="n">3</div><div><b>排除雜訊</b><p>壓力突然大跳＝翻身，前後幾秒不列入判讀，避免把翻身當成呼吸中斷。</p></div></div>
     <div class="step"><div class="n">4</div><div><b>輸出</b><p>每小時中斷次數 → 紅黃綠燈、打鼾時間、早上推播報告；使用者可逐筆確認或剔除。</p></div></div>
   </div>
   ${ex?`<h3>實際看一段</h3><div class="card" style="padding:10px"><canvas id="exCv" style="height:150px"></canvas>
-  <p class="muted" style="margin-top:6px">${fmtS(ex.s)}，藍線是呼吸波形，橘線是 AI 算出的振幅，灰虛線是 60% 門檻；紅色區域就是被標出的呼吸${ex.apnea?'中止':'減弱'}。</p></div>`:''}
+  <p class="muted" style="margin-top:6px">${fmtS(ex.s)}，藍線是呼吸波形，橘線是 AI 算出的振幅，灰虛線是 ${Math.round(det.thr*100)}% 門檻；紅色區域就是被標出的呼吸${ex.apnea?'中止':'減弱'}。</p></div>`:''}
   <h3>準確度（和模擬資料的正確答案比對）</h3>
+  <div class="seg" id="ruleSeg"><button data-rule="v1" class="${RULE==='v1'?'on':''}">v1 原始規則</button><button data-rule="v2" class="${RULE==='v2'?'on':''}">v2 測試後修正</button></div>
   <div class="toggle"><span>翻身雜訊過濾</span><button class="sw ${filterMove?'on':''}" id="fmSw"></button></div>
   <div class="card" style="padding:6px 12px"><table>
     <tr><th>指標</th><th style="text-align:right">結果</th></tr>
@@ -567,9 +592,10 @@ function renderAI(){
     <tr><td>陽性預測值（標的有幾成是真的）</td><td class="n">${ppv.toFixed(0)}%</td></tr>
     <tr><td>翻身被誤判成中斷</td><td class="n">${mvFalse} 次 / ${det.moveStarts.length} 次翻身</td></tr>
   </table></div>
-  <p class="muted">切換上面的開關，可以看到不過濾翻身時誤判會變多。</p>
+  <p class="muted">切換版本與開關，數字會在今晚這份資料上即時重算。v2 為什麼這樣改，見「開發紀錄」分頁。</p>
   <div class="note">原型使用規則式訊號處理示範判讀流程；正式版規劃以 PhysioNet 睡眠資料庫訓練 CNN-LSTM 模型取代第 2 步，報告文字可再交由語言模型改寫成白話建議，但數值與燈號仍由模型與規則決定，並保留人工確認。</div>`;
-  $('fmSw').onclick=()=>{filterMove=!filterMove;det=detect(sig,{filterMove});updateLive();renderReport();renderTrend();renderAI();};
+  el.querySelectorAll('[data-rule]').forEach(b=>b.onclick=()=>{RULE=b.dataset.rule;det=detect(sig,{filterMove,rule:RULE});updateLive();renderReport();renderTrend();renderAI();});
+  $('fmSw').onclick=()=>{filterMove=!filterMove;det=detect(sig,{filterMove,rule:RULE});updateLive();renderReport();renderTrend();renderAI();};
   if(ex) requestAnimationFrame(()=>drawEx(ex));
 }
 function drawEx(e){
@@ -585,7 +611,75 @@ function drawEx(e){
   g.strokeStyle='#e8973a'; g.lineWidth=2; g.beginPath();
   for(let k=s0;k<s1;k++){k===s0?g.moveTo(X(k),Y(det.env[k])):g.lineTo(X(k),Y(det.env[k]));} g.stroke();
   g.strokeStyle='#8a9aa8'; g.setLineDash([4,4]); g.lineWidth=1; g.beginPath();
-  for(let k=s0;k<s1;k++){const v=det.base[k]*0.6;k===s0?g.moveTo(X(k),Y(v)):g.lineTo(X(k),Y(v));} g.stroke(); g.setLineDash([]);
+  for(let k=s0;k<s1;k++){const v=det.base[k]*det.thr;k===s0?g.moveTo(X(k),Y(v)):g.lineTo(X(k),Y(v));} g.stroke(); g.setLineDash([]);
+}
+
+
+/* ===== 開發紀錄（問題 → 流程 → 成果 → AI 使用 → 測試與修正） ===== */
+const TEST={"nights": 60, "date": "2026-12-12", "main": {"v1_filter": {"sens": 89.6, "ppv": 92.5, "fp": 397, "fpMove": 7, "light": "60/60", "ahiErr": 0.72, "truth": 5409, "det": 5266}, "v1_nofilter": {"sens": 89.6, "ppv": 76.3, "fp": 1510, "fpMove": 1120, "light": "60/60", "ahiErr": 2.02, "truth": 5409, "det": 6379}, "v2_filter": {"sens": 98.3, "ppv": 99.8, "fp": 12, "fpMove": 1, "light": "60/60", "ahiErr": 0.19, "truth": 5409, "det": 5330}, "v2_nofilter": {"sens": 98.3, "ppv": 82.5, "fp": 1131, "fpMove": 1120, "light": "60/60", "ahiErr": 2.17, "truth": 5409, "det": 6449}}, "border": {"v1": {"ok": 42, "n": 48, "bad": 6, "flagged": 5}, "v2": {"ok": 46, "n": 48, "bad": 2, "flagged": 2}}};
+function renderLog(){
+  const el=$('s-log'), M=TEST.main, B=TEST.border;
+  const row=(k,lab)=>`<tr><td>${lab}</td><td class="n">${M['v1_'+k]}</td><td class="n">${M['v2_'+k]}</td></tr>`;
+  const M1=M.v1_filter, M2=M.v2_filter;
+  el.innerHTML=`<h2>開發紀錄</h2>
+  <p class="muted" style="margin-bottom:10px">評分重點：問題找得準 → 流程想得清楚 → 有可展示成果 → AI 使用有判斷 → 有測試、有修正</p>
+
+  <h3>① 問題</h3>
+  <div class="card"><p style="font-size:13px"><b>誰：</b>打鼾、白天嗜睡，但還沒去醫院檢查的人。<br><b>痛點：</b>睡眠呼吸中止的標準檢查（PSG）要到醫院住一晚、排隊久，很多人不知道自己有風險。<br><b>要解決：</b>在家睡覺就能篩檢，早上看到清楚的風險燈號，知道該不該就醫。<br><b>不做：</b>不診斷、不取代醫師。</p></div>
+
+  <h3>② 流程</h3>
+  <div class="pipe">
+    <div class="step"><div class="n">1</div><div><b>輸入</b><p>枕頭壓力感測器（呼吸起伏）＋麥克風（打鼾、喘氣聲），每秒 5 次</p></div></div>
+    <div class="step"><div class="n">2</div><div><b>處理</b><p>每秒算呼吸振幅 → 和前 2 分鐘基準比 → 找出連續 ≥10 秒的下降</p></div></div>
+    <div class="step"><div class="n">3</div><div><b>判斷</b><p>是翻身嗎？→ 排除｜事件後有恢復呼吸嗎？→ 沒有就當正常淺呼吸｜每小時幾次？→ 紅黃綠燈｜接近門檻？→ 提醒看多晚趨勢</p></div></div>
+    <div class="step"><div class="n">4</div><div><b>輸出</b><p>早上推播報告；使用者逐筆按「是／不是」<b>人工確認</b>；連續 3 晚紅燈建議就醫</p></div></div>
+  </div>
+
+  <h3>③ 可展示成果</h3>
+  <div class="card"><p style="font-size:13px">這個網頁就是可操作的原型：「今晚」播放整夜模擬訊號、「報告」看燈號與逐筆確認、「趨勢」看 7 晚、「AI 判讀」可即時切換 v1／v2 規則與翻身過濾，數字當場重算。</p></div>
+
+  <h3>④ AI 使用紀錄與判斷</h3>
+  <div class="card" style="padding:6px 12px"><table>
+   <tr><th>用 AI 做什麼</th><th>我們的判斷</th></tr>
+   <tr><td>Claude（Claude Code）寫出原型網頁、模擬訊號與偵測規則</td><td><b>採用並修改</b>：App 名、示範使用者、公開網址由我們決定</td></tr>
+   <tr><td>判讀方式：企劃原本規劃 CNN-LSTM 深度學習，Claude 在原型改寫成規則式偵測</td><td><b>採用</b>：沒有真實資料可訓練，規則每一步都看得懂、能解釋；CNN-LSTM 留到正式版</td></tr>
+   <tr><td>AI 依測試結果提出 v2（AASM 70% 門檻＋恢復證據）</td><td><b>採用，但要求再測</b>：結果抓到打鼾被當成喘氣（修正 4）</td></tr>
+   <tr><td>AI 估計振幅延遲 3 秒並據此補償</td><td><b>拒絕</b>：實測只延遲約 1 秒，改用實測值</td></tr>
+   <tr><td>AI 產生 Canva Demo 簡報</td><td><b>修改</b>：AI 把截圖換成示意圖，逐頁換回真實畫面</td></tr>
+   <tr><td>AI 寫的測試達 98–99%</td><td><b>待查證</b>：模擬器也是 AI 寫的，等於考自己出的題，不能當真實準確度（見限制）</td></tr>
+  </table></div>
+  <p class="muted"><b>產品裡的「AI」</b>：原型是規則式訊號處理，不是黑盒子；每一筆都能點開看波形，由使用者確認，燈號只是篩檢提醒。</p>
+
+  <h3>⑤ 資料來源</h3>
+  <div class="card"><p style="font-size:13px">
+  1. AASM Manual for the Scoring of Sleep and Associated Events（v2.6）：呼吸中止＝氣流降 ≥90%、≥10 秒；呼吸減弱＝降 ≥30%、≥10 秒，且伴隨血氧下降 ≥3% 或微覺醒。<br>
+  2. AHI 嚴重度分級：&lt;5 正常、5–15 輕度、15–30 中度、≥30 重度（AASM／ICSD-3）。本 App 綠燈 &lt;5、黃燈 5–15、紅燈 ≥15。<br>
+  3. 測試資料：程式產生的模擬整夜訊號（固定亂數種子，可重現），每晚埋入已知答案的事件。<br>
+  4. 正式版規劃：PhysioNet 公開睡眠資料庫（如 Apnea-ECG）訓練模型。</p></div>
+
+  <h3>⑥ 測試結果（${TEST.nights} 晚模擬資料，翻身過濾開啟）</h3>
+  <div class="card" style="padding:6px 12px"><table>
+   <tr><th>指標</th><th style="text-align:right">v1</th><th style="text-align:right">v2</th></tr>
+   <tr><td>敏感度（抓到幾成）</td><td class="n">${M1.sens}%</td><td class="n">${M2.sens}%</td></tr>
+   <tr><td>陽性預測值</td><td class="n">${M1.ppv}%</td><td class="n">${M2.ppv}%</td></tr>
+   <tr><td>誤判次數（共 ${M1.truth} 個真實事件）</td><td class="n">${M1.fp}</td><td class="n">${M2.fp}</td></tr>
+   <tr><td>每晚 AHI 平均誤差</td><td class="n">${M1.ahiErr}</td><td class="n">${M2.ahiErr}</td></tr>
+   <tr><td>燈號邊界測試（AHI 3–18）</td><td class="n">${B.v1.ok}/${B.v1.n}</td><td class="n">${B.v2.ok}/${B.v2.n}</td></tr>
+   <tr><td>不過濾翻身時的誤判</td><td class="n">${M.v1_nofilter.fp}</td><td class="n">${M.v2_nofilter.fp}</td></tr>
+  </table></div>
+  <p class="muted">邊界測試中 v2 剩下 ${B.v2.bad} 晚燈號不一致，${B.v2.flagged} 晚都有跳出「接近門檻」提醒。時長測試：≤9 秒不標、≥11 秒穩定標出，剛好 10 秒會有 ±1 秒誤差。</p>
+
+  <h3>⑦ 修正歷程</h3>
+  <div class="pipe">
+   <div class="step"><div class="n">1</div><div><b>發現：漏抓輕度減弱</b><p>測試顯示漏掉的事件振幅都在約 0.61（只降 39%）。v1 門檻 60% 比醫學標準（降 30%）嚴。<br>→ 門檻改為 70%</p></div></div>
+   <div class="step"><div class="n">2</div><div><b>發現：誤判全是正常淺呼吸</b><p>A 使用者陽性預測值只有 64%。AASM 要求減弱需伴隨血氧下降或微覺醒，枕頭量不到血氧。<br>→ 加一條：事件後要有恢復性大口吸氣或喘氣聲</p></div></div>
+   <div class="step"><div class="n">3</div><div><b>發現：10 秒左右的事件時有時無</b><p>邊界測試（6、8、9、10、11、14 秒）顯示振幅計算有延遲。先依 AI 估計補 3 秒，結果 8 秒也被標出；實測延遲只有 1 秒。<br>→ 改補 1 秒，並修正測試訊號本身不擬真的問題</p></div></div>
+   <div class="step"><div class="n">4</div><div><b>發現：打鼾被當成喘氣</b><p>v2 初版剩下 120 次誤判，原因是打鼾聲量最高 0.77，超過喘氣門檻 0.7。<br>→ 喘氣聲必須比事件前 30 秒的最大聲音再大 0.15，誤判降到 ${M2.fp} 次</p></div></div>
+   <div class="step"><div class="n">5</div><div><b>發現：門檻附近燈號會跳</b><p>真實 AHI 15.1 被判 14.5。單晚誤差無法完全消除。<br>→ 報告加「接近門檻」提醒，引導看多晚趨勢</p></div></div>
+  </div>
+
+  <h3>限制與下一步</h3>
+  <div class="note" style="margin-top:0">模擬訊號與偵測規則都由我們（及 AI）設計，v2 的「恢復證據」在模擬資料裡一定存在，所以 98–99% 只代表規則「照設計運作」，<b>不代表真實準確度</b>。下一步要用 PhysioNet 真實睡眠資料與醫院 PSG 結果對照驗證。測試程式在 GitHub 的 test/ 資料夾，可重跑（node test/final.mjs）。</div>`;
 }
 
 /* ===== 分頁 ===== */
@@ -595,6 +689,7 @@ function go(s){
   if(s==='report') renderReport();
   if(s==='trend') renderTrend();
   if(s==='ai') renderAI();
+  if(s==='log') renderLog();
   if(s==='night') drawLive();
 }
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>go(t.dataset.s));
@@ -603,6 +698,7 @@ addEventListener('resize',()=>{drawLive();});
 // URL 參數：?sc=C&tab=report&done=1&t=秒 （截圖用）
 const q=new URLSearchParams(location.search);
 if(q.get('h')) $('phone').style.height=q.get('h')+'px';
+if(q.get('rule')==='v1') RULE='v1';
 load(q.get('sc')&&SCEN[q.get('sc')]?q.get('sc'):'B');
 document.querySelectorAll('[data-sc]').forEach(x=>x.classList.toggle('on',x.dataset.sc===SC));
 if(q.get('ev')){const e=det.evs[+q.get('ev')];q.set('t',Math.round(e.s+Math.min(e.dur,22)));}

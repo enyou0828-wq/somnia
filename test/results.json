@@ -1,0 +1,60 @@
+{
+ "nights": 60,
+ "date": "2026-12-12",
+ "main": {
+  "v1_filter": {
+   "sens": 89.6,
+   "ppv": 92.5,
+   "fp": 397,
+   "fpMove": 7,
+   "light": "60/60",
+   "ahiErr": 0.72,
+   "truth": 5409,
+   "det": 5266
+  },
+  "v1_nofilter": {
+   "sens": 89.6,
+   "ppv": 76.3,
+   "fp": 1510,
+   "fpMove": 1120,
+   "light": "60/60",
+   "ahiErr": 2.02,
+   "truth": 5409,
+   "det": 6379
+  },
+  "v2_filter": {
+   "sens": 98.3,
+   "ppv": 99.8,
+   "fp": 12,
+   "fpMove": 1,
+   "light": "60/60",
+   "ahiErr": 0.19,
+   "truth": 5409,
+   "det": 5330
+  },
+  "v2_nofilter": {
+   "sens": 98.3,
+   "ppv": 82.5,
+   "fp": 1131,
+   "fpMove": 1120,
+   "light": "60/60",
+   "ahiErr": 2.17,
+   "truth": 5409,
+   "det": 6449
+  }
+ },
+ "border": {
+  "v1": {
+   "ok": 42,
+   "n": 48,
+   "bad": 6,
+   "flagged": 5
+  },
+  "v2": {
+   "ok": 46,
+   "n": 48,
+   "bad": 2,
+   "flagged": 2
+  }
+ }
+}
